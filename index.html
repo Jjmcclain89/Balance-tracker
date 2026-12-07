@@ -212,11 +212,23 @@
         <div><label for="aCasino">Casino (optional)</label><input id="aCasino" list="casinos" autocomplete="off"></div>
         <div><label for="aGame">Game (optional)</label><input id="aGame" autocomplete="off"></div>
       </div>
-      <label for="aResult">Result (−loss / +win)</label>
-      <div class="signed">
-        <input id="aResult" type="text" inputmode="text" autocomplete="off" placeholder="e.g. -400">
-        <button type="button" id="aResultSign" aria-label="Flip sign">±</button>
+      <div class="row">
+        <div>
+          <label for="aResult">Result (whole play)</label>
+          <div class="signed">
+            <input id="aResult" type="text" inputmode="text" autocomplete="off" placeholder="e.g. -400">
+            <button type="button" class="signBtn" data-target="aResult" aria-label="Flip sign">±</button>
+          </div>
+        </div>
+        <div>
+          <label for="aMyResult">My result</label>
+          <div class="signed">
+            <input id="aMyResult" type="text" inputmode="text" autocomplete="off" placeholder="e.g. -100">
+            <button type="button" class="signBtn" data-target="aMyResult" aria-label="Flip sign">±</button>
+          </div>
+        </div>
       </div>
+      <div class="hint">Fill in either one (−loss / +win). If you fill in both, they must match my %.</div>
       <label>My %</label>
       <div class="pct" id="aPctPick">
         <label><input type="radio" name="aPctSel" value="25"><span>1/4</span></label>
@@ -299,7 +311,7 @@
 const SUPABASE_URL = 'https://deypqofvamltxkzwnoci.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_5Kv9_RQBbqUeOJo54ayavw_dtwaLAGy';
 const LEGACY_KEY = 'balance-tracker-v1';
-const VERSION = '2026-11-15.2'; // bump on every change so open copies pick up the update
+const VERSION = '2026-12-07.1'; // bump on every change so open copies pick up the update
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 
@@ -599,11 +611,31 @@ for (const prefix of ['p', 'a', 's']) {
 }
 
 // Mobile number keypads often lack a minus key, so the ± button flips the sign.
-$('aResultSign').addEventListener('click', () => {
-  const v = $('aResult').value.trim();
-  $('aResult').value = v.startsWith('-') ? v.slice(1) : '-' + v;
+document.querySelectorAll('.signBtn').forEach((btn) => btn.addEventListener('click', () => {
+  const el = $(btn.dataset.target), v = el.value.trim();
+  el.value = v.startsWith('-') ? v.slice(1) : '-' + v;
   updatePreview();
-});
+}));
+
+// Action result: either the whole play's result, my part of it (result × my %), or both.
+// Returns { result } or { error }.
+function actionResult(pct) {
+  const rawAll = $('aResult').value.trim(), rawMine = $('aMyResult').value.trim();
+  const all = num(rawAll), mine = num(rawMine);
+  if (!rawAll && !rawMine) return { error: 'Enter a result or my result' };
+  if (rawAll && !Number.isFinite(all)) return { error: 'Result isn\'t a number' };
+  if (rawMine && !Number.isFinite(mine)) return { error: 'My result isn\'t a number' };
+  if (!(pct >= 0 && pct <= 100)) return { result: rawAll ? all : NaN };
+  if (rawAll && rawMine) {
+    const expected = round2(all * pct / 100);
+    // Allow under $1 of slack so rounded thirds (e.g. 33 for 1/3 of 100) still match.
+    if (Math.abs(expected - mine) >= 1) return { error: `Results don't match: ${round2(pct)}% of ${money(all)} is ${money(expected)}, not ${money(mine)}` };
+    return { result: all };
+  }
+  if (rawAll) return { result: all };
+  if (!(pct > 0)) return { error: 'Can\'t work out the result from my result at 0%' };
+  return { result: round2(mine * 100 / pct) };
+}
 
 function readForm() {
   const date = $('tDate').value || today();
@@ -611,7 +643,8 @@ function readForm() {
     return { type, date, casino: $('pCasino').value.trim(), identity: $('pIdentity').value.trim(), amount: num($('pAmount').value), pct: pctOf('p') };
   }
   if (type === 'action') {
-    return { type, date, side, casino: $('aCasino').value.trim() || null, game: $('aGame').value.trim() || null, result: num($('aResult').value), pct: pctOf('a') };
+    const pct = pctOf('a'), r = actionResult(pct);
+    return { type, date, side, casino: $('aCasino').value.trim() || null, game: $('aGame').value.trim() || null, result: r.result, resultError: r.error, pct };
   }
   return { type, date, description: $('gDesc').value.trim(), amount: num($('gAmount').value), dir };
 }
@@ -623,8 +656,9 @@ function validate(t) {
     if (!(t.amount > 0)) return 'Enter a pickup amount';
     if (!(t.pct >= 0 && t.pct <= 100)) return 'Pick my % (or enter 0–100)';
   } else if (t.type === 'action') {
-    if (!Number.isFinite(t.result)) return 'Enter a result';
     if (!(t.pct >= 0 && t.pct <= 100)) return 'Pick my % (or enter 0–100)';
+    if (t.resultError) return t.resultError;
+    if (!Number.isFinite(t.result)) return 'Enter a result';
   } else {
     if (!t.description) return 'Enter a description';
     if (!(t.amount >= 0)) return 'Enter an amount (0 or more)';
@@ -666,7 +700,7 @@ $('cancelBtn').addEventListener('click', () => $('txDlg').close());
 
 $('txForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const t = readForm(), err = validate(t);
+  const { resultError, ...t } = readForm(), err = validate({ ...t, resultError });
   if (err) { $('preview').textContent = err; return; }
   busy($('txForm'), true);
   try {
